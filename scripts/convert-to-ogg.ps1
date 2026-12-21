@@ -14,9 +14,13 @@ Write-Host "Converting all audio to OGG Vorbis..."
 Write-Host ""
 
 foreach ($dir in $dirs) {
-    $files = Get-ChildItem -Path $dir.FullName -File | Where-Object { $_.Extension -match '\.(mp3|opus|wav|flac|m4a|aac)$' -and $_.Name -notmatch '^DELETE_' }
+    $files = Get-ChildItem -Path $dir.FullName -File | Where-Object { $_.Extension -match '\.(mp3|opus|wav|flac|m4a|aac|webm)$' -and $_.Name -notmatch '^DELETE_' }
     foreach ($f in $files) {
         $ogg = [System.IO.Path]::ChangeExtension($f.FullName, '.ogg')
+        if (Test-Path -LiteralPath $ogg) {
+            Write-Host "  SKIPPED: $($f.Name) (OGG with the same name already exists)" -ForegroundColor Yellow
+            continue
+        }
         Write-Host "  $($dir.Name)\$($f.Name)"
         $inSize = $f.Length
         $output = ffmpeg -i $f.FullName -c:a libvorbis -q:a 5 -y $ogg 2>&1

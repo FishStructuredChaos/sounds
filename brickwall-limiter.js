@@ -60,8 +60,10 @@ class BrickwallLimiterProcessor extends AudioWorkletProcessor {
             let sp = rp;
             for (let j = 0; j < this.lookaheadFrames; j++) {
                 sp = (sp + 1) % this.bufSize;
-                const v = Math.abs(this.buffer[sp * 2]);
-                if (v > peak) peak = v;
+                for (var pc = 0; pc < ch; pc++) {
+                    const v = Math.abs(this.buffer[sp * 2 + pc]);
+                    if (v > peak) peak = v;
+                }
             }
 
             let target = 1.0;

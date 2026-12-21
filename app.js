@@ -56,6 +56,8 @@
     let analyser = null;
     let freqDataArray = null;
     let eqAnimating = false;
+    let eqAnimRAF = null;
+    let autoPitchRAF = null;
     let dragBand = -1;
     let selectedBand = -1;
     let dragStartX = 0;
@@ -87,33 +89,43 @@
 
     // Inspect a .wav header: only PCM (1) and IEEE float (3) are browser-playable.
     function checkWavHeader(file) {
-        return new Promise(function (resolve) {
-            var reader = new FileReader();
-            reader.onload = function () {
-                var arr = new Uint8Array(reader.result);
-                if (arr.length < 44) { resolve(false); return; }
-                function ascii(a, b) {
-                    var s = '';
-                    for (var i = a; i < b; i++) s += String.fromCharCode(arr[i]);
-                    return s;
-                }
-                if (ascii(0, 4) !== 'RIFF' || ascii(8, 12) !== 'WAVE') { resolve(false); return; }
-                var pos = 12;
-                while (pos + 8 <= arr.length) {
-                    var id = ascii(pos, pos + 4);
-                    var size = arr[pos + 4] | (arr[pos + 5] << 8) | (arr[pos + 6] << 16) | (arr[pos + 7] << 24);
+        function readBytes(start, end) {
+            return new Promise(function (resolve) {
+                var reader = new FileReader();
+                reader.onload = function () { resolve(new Uint8Array(reader.result)); };
+                reader.onerror = function () { resolve(null); };
+                reader.readAsArrayBuffer(file.slice(start, end));
+            });
+        }
+        function ascii(arr, a, b) {
+            var s = '';
+            for (var i = a; i < b; i++) s += String.fromCharCode(arr[i]);
+            return s;
+        }
+        if (file.size < 12) return Promise.resolve(false);
+        return readBytes(0, 12).then(function (head) {
+            if (!head || ascii(head, 0, 4) !== 'RIFF' || ascii(head, 8, 12) !== 'WAVE') return false;
+            var pos = 12;
+            function nextChunk() {
+                if (pos + 8 > file.size) return Promise.resolve(false);
+                return readBytes(pos, pos + 8).then(function (hdr) {
+                    if (!hdr) return false;
+                    var id = ascii(hdr, 0, 4);
+                    var size = (hdr[4] | (hdr[5] << 8) | (hdr[6] << 16) | (hdr[7] << 24)) >>> 0;
                     if (id === 'fmt ') {
-                        var audioFormat = arr[pos + 8] | (arr[pos + 9] << 8);
-                        resolve(audioFormat === 1 || audioFormat === 3);
-                        return;
+                        if (pos + 10 > file.size) return false;
+                        return readBytes(pos + 8, pos + 10).then(function (fmt) {
+                            if (!fmt) return false;
+                            var audioFormat = fmt[0] | (fmt[1] << 8);
+                            return audioFormat === 1 || audioFormat === 3;
+                        });
                     }
                     pos += 8 + size + (size % 2);
-                }
-                resolve(false);
-            };
-            reader.onerror = function () { resolve(false); };
-            reader.readAsArrayBuffer(file.slice(0, 100));
-        });
+                    return nextChunk();
+                });
+            }
+            return nextChunk();
+        }).catch(function () { return false; });
     }
 
     // Async filter: returns valid files + rejected files with reasons.
@@ -153,18 +165,26 @@
                 return b.name + ' — not an audio file';
             }
             return b.name + ' — ' + b.reason;
-        }).join('<br>');
+        }).join('\n');
         if (bad.length > 3) {
-            lines += '<br>+' + (bad.length - 3) + ' more skipped';
+            lines += '\n+' + (bad.length - 3) + ' more skipped';
         }
-        lines += '<br><br>Supported: ' + SUPPORTED_LABEL;
+        lines += '\n\nSupported: ' + SUPPORTED_LABEL;
         showImportError('Skipped ' + bad.length + ' file' + (bad.length > 1 ? 's' : ''), lines);
     }
 
     function showImportError(title, msg) {
         var el = document.getElementById('import-error');
         if (!el) return;
-        el.innerHTML = '<div style="color:#ff6666;font-size:0.95rem;margin-bottom:6px">⚠ ' + title + '</div><div style="color:#ffb3b3;font-weight:normal;text-transform:none;letter-spacing:0;font-size:0.8rem">' + msg + '</div>';
+        el.textContent = '';
+        var titleEl = document.createElement('div');
+        titleEl.style.cssText = 'color:#ff6666;font-size:0.95rem;margin-bottom:6px';
+        titleEl.textContent = '⚠ ' + title;
+        var msgEl = document.createElement('div');
+        msgEl.style.cssText = 'color:#ffb3b3;font-weight:normal;text-transform:none;letter-spacing:0;font-size:0.8rem;white-space:pre-line';
+        msgEl.textContent = msg;
+        el.appendChild(titleEl);
+        el.appendChild(msgEl);
         el.style.display = 'block';
         clearTimeout(el._hide);
         el._hide = setTimeout(function () { el.style.display = 'none'; }, 8000);
@@ -189,21 +209,34 @@
         });
     }
 
-    function saveImportsToDB(files, catName) {
+    function saveImportsToDB(files, catName, buttons) {
         return openImportDB().then(function (db) {
-            var tx = db.transaction('files', 'readwrite');
-            var store = tx.objectStore('files');
-            for (var i = 0; i < files.length; i++) {
-                store.add({ name: files[i].name, data: files[i], category: catName, timestamp: Date.now() });
-            }
-        }).catch(function () {});
+            return new Promise(function (resolve, reject) {
+                var tx = db.transaction('files', 'readwrite');
+                var store = tx.objectStore('files');
+                for (var i = 0; i < files.length; i++) {
+                    (function (index) {
+                        var req = store.add({ name: files[index].name, data: files[index], category: catName, timestamp: Date.now() });
+                        req.onsuccess = function () {
+                            if (buttons && buttons[index]) buttons[index].dataset.dbId = String(req.result);
+                        };
+                    })(i);
+                }
+                tx.oncomplete = function () { resolve(); };
+                tx.onerror = tx.onabort = function () { reject(tx.error || new Error('import save failed')); };
+            });
+        });
     }
 
     function clearImportDB() {
         return openImportDB().then(function (db) {
-            var tx = db.transaction('files', 'readwrite');
-            tx.objectStore('files').clear();
-        }).catch(function () {});
+            return new Promise(function (resolve, reject) {
+                var tx = db.transaction('files', 'readwrite');
+                tx.objectStore('files').clear();
+                tx.oncomplete = function () { resolve(); };
+                tx.onerror = tx.onabort = function () { reject(tx.error || new Error('clear failed')); };
+            });
+        });
     }
 
     function restoreImports() {
@@ -218,7 +251,7 @@
                     var e = entries[i];
                     var g = e.category || '📂 MY SOUNDS';
                     if (!groups[g]) groups[g] = [];
-                    groups[g].push(e.data);
+                    groups[g].push({ file: e.data, dbId: e.id });
                 }
                 for (var g in groups) {
                     loadLocalFiles(groups[g], g, true);
@@ -255,12 +288,15 @@
 
 
     // Bounded LRU cache for decoded AudioBuffers. Each buffer holds decoded PCM
-    // (~10x the source file size), so without eviction stacking long music clips
-    // would balloon memory. Plain object preserves key insertion order, so we
-    // delete+re-set to mark recency on every access.
+    // (~10x the source file size), so the budget is by bytes, not clip count.
     let bufferCache = {};
+    let bufferCacheBytes = 0;
+    let bufferLoads = {};
+    var BUFFER_CACHE_MAX_BYTES = 128 * 1024 * 1024;
     let distortionNode = null;
-    var BUFFER_CACHE_LIMIT = 40;
+    function bufferBytes(b) {
+        return b && b.length ? b.length * (b.numberOfChannels || 1) * 4 : 0;
+    }
     function getBuffer(path) {
         if (!Object.prototype.hasOwnProperty.call(bufferCache, path)) return null;
         var b = bufferCache[path];
@@ -268,19 +304,20 @@
         bufferCache[path] = b;
         return b;
     }
-    function putBuffer(path, buffer) {
-        if (Object.prototype.hasOwnProperty.call(bufferCache, path)) {
-            delete bufferCache[path];
-        } else if (Object.keys(bufferCache).length >= BUFFER_CACHE_LIMIT) {
-            // Evict oldest (first key in insertion order)
-            var oldest = Object.keys(bufferCache)[0];
-            if (oldest) delete bufferCache[oldest];
-        }
-        bufferCache[path] = buffer;
-    }
     function forgetBuffer(path) {
         if (Object.prototype.hasOwnProperty.call(bufferCache, path)) {
+            bufferCacheBytes -= bufferBytes(bufferCache[path]);
+            if (bufferCacheBytes < 0) bufferCacheBytes = 0;
             delete bufferCache[path];
+        }
+    }
+    function putBuffer(path, buffer) {
+        if (Object.prototype.hasOwnProperty.call(bufferCache, path)) forgetBuffer(path);
+        bufferCache[path] = buffer;
+        bufferCacheBytes += bufferBytes(buffer);
+        var keys = Object.keys(bufferCache);
+        while (keys.length > 1 && bufferCacheBytes > BUFFER_CACHE_MAX_BYTES) {
+            forgetBuffer(keys.shift());
         }
     }
     let limiterNode = null;
@@ -380,7 +417,7 @@
         var data = window.SOUND_CONFIG;
 
         if (!data || Object.keys(data).length === 0) {
-            DOM.loading.textContent = '⚠ ERROR: Failed to load sounds. Check config.json ⚠';
+            DOM.loading.textContent = '⚠ ERROR: Failed to load sounds. Check config.js ⚠';
             return;
         }
 
@@ -391,6 +428,50 @@
         DOM.hideControlsBtn.title = 'Hide controls';
         buildSoundboard(data);
         bindControls();
+    }
+
+    function createCategoryToggle(catEl, gridEl, catName) {
+        var btnEl = document.createElement('button');
+        btnEl.className = 'cat-toggle';
+        btnEl.textContent = 'DISABLE';
+        btnEl.title = 'Disable this category';
+
+        try {
+            var dc = JSON.parse(localStorage.getItem('disabledCategories') || '[]');
+            if (dc.indexOf(catName) !== -1) {
+                catEl.classList.add('cat-disabled');
+                btnEl.textContent = 'ENABLE';
+                btnEl.classList.add('enable-state');
+                gridEl.style.display = 'none';
+            }
+        } catch (e) {}
+
+        btnEl.onclick = function (e) {
+            e.stopPropagation();
+            catEl.classList.toggle('cat-disabled');
+            var isDisabled = catEl.classList.contains('cat-disabled');
+            this.textContent = isDisabled ? 'ENABLE' : 'DISABLE';
+            this.classList.toggle('enable-state', isDisabled);
+            gridEl.style.display = isDisabled ? 'none' : '';
+            if (isDisabled) {
+                DOM.soundboard.appendChild(catEl);
+            } else {
+                var disabled = DOM.soundboard.querySelectorAll('.category-container.cat-disabled');
+                if (disabled.length > 0) {
+                    DOM.soundboard.insertBefore(catEl, disabled[0]);
+                } else {
+                    DOM.soundboard.appendChild(catEl);
+                }
+            }
+            try {
+                var arr = JSON.parse(localStorage.getItem('disabledCategories') || '[]');
+                var idx = arr.indexOf(catName);
+                if (isDisabled && idx === -1) arr.push(catName);
+                else if (!isDisabled && idx !== -1) arr.splice(idx, 1);
+                localStorage.setItem('disabledCategories', JSON.stringify(arr));
+            } catch (e) {}
+        };
+        return btnEl;
     }
 
     function buildSoundboard(data) {
@@ -455,48 +536,7 @@
             if (!firstCat) firstCat = category;
 
             // Category enable/disable toggle
-            (function (catEl, gridEl, btnEl, catName) {
-                btnEl.className = 'cat-toggle';
-                btnEl.textContent = 'DISABLE';
-                btnEl.title = 'Disable this category';
-                title.appendChild(btnEl);
-
-                try {
-                    var dc = JSON.parse(localStorage.getItem('disabledCategories') || '[]');
-                    if (dc.indexOf(catName) !== -1) {
-                        catEl.classList.add('cat-disabled');
-                        btnEl.textContent = 'ENABLE';
-                        btnEl.classList.add('enable-state');
-                        gridEl.style.display = 'none';
-                    }
-                } catch (e) {}
-
-                btnEl.onclick = function (e) {
-                    e.stopPropagation();
-                    catEl.classList.toggle('cat-disabled');
-                    var isDisabled = catEl.classList.contains('cat-disabled');
-                    this.textContent = isDisabled ? 'ENABLE' : 'DISABLE';
-                    this.classList.toggle('enable-state', isDisabled);
-                    gridEl.style.display = isDisabled ? 'none' : '';
-                    if (isDisabled) {
-                        DOM.soundboard.appendChild(catEl);
-                    } else {
-                        var disabled = DOM.soundboard.querySelectorAll('.category-container.cat-disabled');
-                        if (disabled.length > 0) {
-                            DOM.soundboard.insertBefore(catEl, disabled[0]);
-                        } else {
-                            DOM.soundboard.appendChild(catEl);
-                        }
-                    }
-                    try {
-                        var arr = JSON.parse(localStorage.getItem('disabledCategories') || '[]');
-                        var idx = arr.indexOf(catName);
-                        if (isDisabled && idx === -1) arr.push(catName);
-                        else if (!isDisabled && idx !== -1) arr.splice(idx, 1);
-                        localStorage.setItem('disabledCategories', JSON.stringify(arr));
-                    } catch (e) {}
-                };
-            })(category, grid, document.createElement('button'), folderName);
+            title.appendChild(createCategoryToggle(category, grid, folderName));
         }
 
         // Move disabled categories to bottom
@@ -657,18 +697,25 @@
             loadAllCategories();
             var disabledCats = [];
             try { disabledCats = JSON.parse(localStorage.getItem('disabledCategories') || '[]'); } catch (e) {}
-            var available = allSounds.filter(function (p) {
+            var buttons = DOM.soundboard.querySelectorAll('.sound-btn');
+            var btnByPath = {};
+            for (var bi = 0; bi < buttons.length; bi++) {
+                btnByPath[buttons[bi].dataset.path] = buttons[bi];
+            }
+            var available = [];
+            for (var si = 0; si < allSounds.length; si++) {
+                var p = allSounds[si];
                 var parts = p.split('/');
                 if (parts[0] === 'audio') {
-                    return disabledCats.indexOf(parts[1]) === -1;
+                    if (disabledCats.indexOf(parts[1]) === -1) available.push(p);
+                } else {
+                    var btn = btnByPath[p];
+                    if (btn && !btn.closest('.cat-disabled')) available.push(p);
                 }
-                var btn = Array.prototype.find.call(document.querySelectorAll('.sound-btn'), function (b) { return b.dataset.path === p; });
-                return btn && !btn.closest('.cat-disabled');
-            });
+            }
             if (available.length > 0) {
                 var path = available[Math.floor(Math.random() * available.length)];
-                var btn = Array.prototype.find.call(document.querySelectorAll('.sound-btn'), function (b) { return b.dataset.path === path; });
-                playSound(path, btn || DOM.randomBtn);
+                playSound(path, btnByPath[path] || DOM.randomBtn);
             }
         });
 
@@ -997,6 +1044,7 @@
             DOM.hideControlsBtn.textContent = isOpen ? '▼' : '▲';
             DOM.hideControlsBtn.title = isOpen ? 'Hide controls' : 'Show controls';
             if (isOpen) setTimeout(function () { startLimiterMeter(); }, 50);
+            else stopLimiterMeter();
         });
 
         DOM.searchInput.addEventListener('input', function () {
@@ -1090,6 +1138,7 @@
             if (DOM.eqPanel.style.display !== 'none') {
                 resizeEqCanvas();
             }
+            if (DOM.limiterMeter) resizeLimiterMeter();
         });
 
         // LOAD button: show popup with files/folder choice
@@ -1167,19 +1216,21 @@
                     locals[i].remove();
                 }
                 updateTotalCount();
+            }).catch(function () {
+                showImportError('Could not clear imports', 'Browser storage could not be cleared. Refresh and try again.');
             });
         });
 
         // Drag and drop: walk dropped entries recursively
         var dropZone = document.getElementById('drop-zone');
 
-        function walkEntry(entry, catName, callback) {
+        function walkEntry(entry, catName, callback, done) {
+            done = done || function () {};
             if (entry.isFile) {
                 entry.file(function (file) {
-                    if (file.type.indexOf('audio/') === 0 || /\.(mp3|wav|ogg|flac|m4a|aac|opus|webm)$/i.test(file.name)) {
-                        callback(file, catName);
-                    }
-                });
+                    if (isSupportedAudioFile(file)) callback(file, catName);
+                    done();
+                }, function () { done(); });
             } else if (entry.isDirectory) {
                 var dirName = entry.name || catName;
                 var reader = entry.createReader();
@@ -1187,35 +1238,30 @@
                 function readBatch() {
                     reader.readEntries(function (entries) {
                         if (entries.length === 0) {
-                            allEntries.forEach(function (e) { walkEntry(e, dirName, callback); });
+                            var pendingChildren = allEntries.length;
+                            if (pendingChildren === 0) { done(); return; }
+                            allEntries.forEach(function (e) {
+                                walkEntry(e, dirName, callback, function () {
+                                    if (--pendingChildren === 0) done();
+                                });
+                            });
                         } else {
                             allEntries = allEntries.concat(Array.prototype.slice.call(entries));
                             readBatch();
                         }
-                    });
+                    }, function () { done(); });
                 }
                 readBatch();
+            } else {
+                done();
             }
         }
 
         function handleDrop(items) {
             var pending = [];
-            for (var di = 0; di < items.length; di++) {
-                var item = items[di];
-                if (item.webkitGetAsEntry) {
-                    var entry = item.webkitGetAsEntry();
-                    if (entry) {
-                        walkEntry(entry, null, function (file, catName) {
-                            pending.push({ file: file, catName: catName || '📂 MY SOUNDS' });
-                        });
-                    }
-                } else if (item.getAsFile) {
-                    var f = item.getAsFile();
-                    if (f) pending.push({ file: f, catName: '📂 MY SOUNDS' });
-                }
-            }
-            // Process after microtask to collect all files
-            setTimeout(function () {
+            var pendingWalk = 0;
+
+            function finishDrop() {
                 if (pending.length === 0) return;
                 var catMap = {};
                 var files = [];
@@ -1237,7 +1283,27 @@
                         loadLocalFiles(groups[gn], gn);
                     }
                 });
-            }, 50);
+            }
+
+            for (var di = 0; di < items.length; di++) {
+                var item = items[di];
+                if (item.webkitGetAsEntry) {
+                    var entry = item.webkitGetAsEntry();
+                    if (entry) {
+                        pendingWalk++;
+                        walkEntry(entry, null, function (file, catName) {
+                            pending.push({ file: file, catName: catName || '📂 MY SOUNDS' });
+                        }, function () {
+                            pendingWalk--;
+                            if (pendingWalk === 0) finishDrop();
+                        });
+                    }
+                } else if (item.getAsFile) {
+                    var f = item.getAsFile();
+                    if (f) pending.push({ file: f, catName: '📂 MY SOUNDS' });
+                }
+            }
+            if (pendingWalk === 0) finishDrop();
         }
 
         document.addEventListener('dragenter', function (e) {
@@ -1266,20 +1332,26 @@
         DOM.limiterMeterWrap = DOM.limiterMeter ? DOM.limiterMeter.parentNode : null;
         var limiterMeterAnim = null;
         var limiterPeak = 0;
+        var limiterTimeData = null;
 
         function resizeLimiterMeter() {
             if (!DOM.limiterMeter) return;
             var rect = DOM.limiterMeterWrap.getBoundingClientRect();
             var dpr = window.devicePixelRatio || 1;
-            DOM.limiterMeter.width = rect.width * dpr;
-            DOM.limiterMeter.height = rect.height * dpr;
-            DOM.limiterMeter.style.width = rect.width + 'px';
-            DOM.limiterMeter.style.height = rect.height + 'px';
+            var w = Math.round(rect.width * dpr);
+            var h = Math.round(rect.height * dpr);
+            var cssW = rect.width + 'px';
+            var cssH = rect.height + 'px';
+            if (DOM.limiterMeter.width === w && DOM.limiterMeter.height === h &&
+                DOM.limiterMeter.style.width === cssW && DOM.limiterMeter.style.height === cssH) return;
+            DOM.limiterMeter.width = w;
+            DOM.limiterMeter.height = h;
+            DOM.limiterMeter.style.width = cssW;
+            DOM.limiterMeter.style.height = cssH;
         }
 
         function drawLimiterMeter() {
             if (!DOM.limiterMeterCtx) return;
-            resizeLimiterMeter();
             var ctx = DOM.limiterMeterCtx;
             var w = DOM.limiterMeter.width;
             var h = DOM.limiterMeter.height;
@@ -1287,10 +1359,12 @@
 
             var peak = 0;
             if (analyser) {
-                var td = new Float32Array(analyser.fftSize);
-                try { analyser.getFloatTimeDomainData(td); } catch (e) {}
-                for (var i = 0; i < td.length; i++) {
-                    var abs = Math.abs(td[i]);
+                if (!limiterTimeData || limiterTimeData.length !== analyser.fftSize) {
+                    limiterTimeData = new Float32Array(analyser.fftSize);
+                }
+                try { analyser.getFloatTimeDomainData(limiterTimeData); } catch (e) {}
+                for (var i = 0; i < limiterTimeData.length; i++) {
+                    var abs = Math.abs(limiterTimeData[i]);
                     if (abs > peak) peak = abs;
                 }
             }
@@ -1337,6 +1411,8 @@
         }
 
         function startLimiterMeter() {
+            if (!DOM.limiterMeter) return;
+            resizeLimiterMeter();
             if (limiterMeterAnim) cancelAnimationFrame(limiterMeterAnim);
             drawLimiterMeter();
         }
@@ -1430,9 +1506,9 @@
     }
 
     function loadLocalFiles(files, catName, skipSave) {
-        // Reuse existing category with same name, or create new one
+        // Reuse existing local category with same name, or create new one
         var existingCat = null;
-        var allCats = DOM.soundboard.querySelectorAll('.category-container');
+        var allCats = DOM.soundboard.querySelectorAll('.category-container[id^="local-cat-"]');
         for (var ci = 0; ci < allCats.length; ci++) {
             var tt = allCats[ci].querySelector('.category-title-text');
             if (tt && tt.textContent === catName) {
@@ -1489,48 +1565,7 @@
             });
 
             // Enable/disable toggle for local categories
-            (function (catEl, gridEl, btnEl, catName) {
-                btnEl.className = 'cat-toggle';
-                btnEl.textContent = 'DISABLE';
-                btnEl.title = 'Disable this category';
-                title.appendChild(btnEl);
-
-                try {
-                    var dc = JSON.parse(localStorage.getItem('disabledCategories') || '[]');
-                    if (dc.indexOf(catName) !== -1) {
-                        catEl.classList.add('cat-disabled');
-                        btnEl.textContent = 'ENABLE';
-                        btnEl.classList.add('enable-state');
-                        gridEl.style.display = 'none';
-                    }
-                } catch (e) {}
-
-                btnEl.onclick = function (e) {
-                    e.stopPropagation();
-                    catEl.classList.toggle('cat-disabled');
-                    var isDisabled = catEl.classList.contains('cat-disabled');
-                    this.textContent = isDisabled ? 'ENABLE' : 'DISABLE';
-                    this.classList.toggle('enable-state', isDisabled);
-                    gridEl.style.display = isDisabled ? 'none' : '';
-                    if (isDisabled) {
-                        DOM.soundboard.appendChild(catEl);
-                    } else {
-                        var disabled = DOM.soundboard.querySelectorAll('.category-container.cat-disabled');
-                        if (disabled.length > 0) {
-                            DOM.soundboard.insertBefore(catEl, disabled[0]);
-                        } else {
-                            DOM.soundboard.appendChild(catEl);
-                        }
-                    }
-                    try {
-                        var arr = JSON.parse(localStorage.getItem('disabledCategories') || '[]');
-                        var idx = arr.indexOf(catName);
-                        if (isDisabled && idx === -1) arr.push(catName);
-                        else if (!isDisabled && idx !== -1) arr.splice(idx, 1);
-                        localStorage.setItem('disabledCategories', JSON.stringify(arr));
-                    } catch (e) {}
-                };
-            })(category, grid, document.createElement('button'), catName);
+            title.appendChild(createCategoryToggle(category, grid, catName));
 
             // Delete button for local categories
             var delBtn = document.createElement('button');
@@ -1569,8 +1604,17 @@
             DOM.soundboard.insertBefore(category, DOM.soundboard.firstChild);
         }
 
+        var newButtons = [];
+        var filesToSave = [];
         for (var fi = 0; fi < files.length; fi++) {
-            var file = files[fi];
+            var entry = files[fi];
+            var file = entry;
+            var dbId = null;
+            if (entry && entry.file) {
+                file = entry.file;
+                dbId = entry.dbId;
+            }
+            filesToSave.push(file);
             var blobUrl = URL.createObjectURL(file);
             var cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/_/g, ' ');
 
@@ -1581,7 +1625,8 @@
                 fileSize: file.size,
                 isLocal: true
             });
-
+            if (dbId !== null && dbId !== undefined) btn.dataset.dbId = String(dbId);
+            newButtons.push(btn);
             allSounds.push(blobUrl);
             grid.appendChild(btn);
         }
@@ -1596,7 +1641,11 @@
             category.querySelector('.category-title').appendChild(countSpan);
         }
         updateTotalCount();
-        if (!skipSave) saveImportsToDB(files, catName);
+        if (!skipSave) {
+            saveImportsToDB(filesToSave, catName, newButtons).catch(function () {
+                showImportError('Could not save imports', 'These sounds will disappear after reload. Browser storage may be full.');
+            });
+        }
     }
 
     function playSound(path, triggerEl) {
@@ -1624,11 +1673,14 @@
             return;
         }
 
+        function fallback() {
+            triggerEl.classList.remove('playing');
+            playFallback(path, triggerEl, speed, cents);
+        }
+
         function startSource(buffer) {
             if (ctx.state === 'closed') {
-                webAudioOk = false;
-                triggerEl.classList.remove('playing');
-                playFallback(path, triggerEl, speed, cents);
+                fallback();
                 return;
             }
 
@@ -1652,9 +1704,7 @@
                 source.start(0);
             } catch (e) {
                 removeAudio(entry);
-                webAudioOk = false;
-                triggerEl.classList.remove('playing');
-                playFallback(path, triggerEl, speed, cents);
+                fallback();
             }
         }
 
@@ -1662,19 +1712,28 @@
         if (cached) {
             startSource(cached);
         } else {
-            fetch(path)
-                .then(function (r) { return r.arrayBuffer(); })
-                .then(function (buf) { return ctx.decodeAudioData(buf); })
-                .then(function (decoded) {
-                    putBuffer(path, decoded);
-                    startSource(decoded);
-                })
-                .catch(function () {
-                    // fetch/decode failed (likely file:// protocol) — disable Web Audio and fall back
-                    webAudioOk = false;
-                    triggerEl.classList.remove('playing');
-                    playFallback(path, triggerEl, speed, cents);
-                });
+            if (!bufferLoads[path]) {
+                bufferLoads[path] = fetch(path)
+                    .then(function (r) {
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        return r.arrayBuffer();
+                    })
+                    .then(function (buf) { return ctx.decodeAudioData(buf); })
+                    .then(function (decoded) {
+                        delete bufferLoads[path];
+                        putBuffer(path, decoded);
+                        return decoded;
+                    }, function (err) {
+                        delete bufferLoads[path];
+                        throw err;
+                    });
+            }
+            bufferLoads[path].then(function (decoded) {
+                startSource(decoded);
+            }).catch(function () {
+                // Fetch/decode failed (bad file, offline, file://) — fall back for this sound only.
+                fallback();
+            });
         }
     }
 
@@ -1841,6 +1900,8 @@
             var btn = btns[i];
             var path = btn.dataset.path;
             stopSingle(btn);
+            var pi = allSounds.indexOf(path);
+            if (pi !== -1) allSounds.splice(pi, 1);
             if (path && path.indexOf('blob:') === 0) {
                 URL.revokeObjectURL(path);
                 forgetBuffer(path);
@@ -1852,7 +1913,8 @@
         var catEl = btn.closest('.category-container');
         var catName = catEl ? catEl.querySelector('.category-title-text').textContent : '';
         var fileName = btn.dataset.fileName;
-        if (!confirm('Delete "' + btn.textContent.trim() + '" from "' + catName + '"?')) return;
+        var dbId = btn.dataset.dbId;
+        if (!confirm('Delete "' + (btn.dataset.search || btn.textContent.trim()) + '" from "' + catName + '"?')) return;
 
         stopSingle(btn);
         var path = btn.dataset.path;
@@ -1863,21 +1925,29 @@
         var pi = allSounds.indexOf(path);
         if (pi !== -1) allSounds.splice(pi, 1);
 
-        if (fileName) {
+        if (dbId || fileName) {
             openImportDB().then(function (db) {
-                var tx = db.transaction('files', 'readwrite');
-                var idx = tx.objectStore('files').index('category');
-                var req = idx.openCursor(IDBKeyRange.only(catName));
-                req.onsuccess = function () {
-                    var cursor = req.result;
-                    if (cursor) {
-                        if (cursor.value.name === fileName) {
-                            cursor.delete();
-                        }
-                        cursor.continue();
+                return new Promise(function (resolve, reject) {
+                    var tx = db.transaction('files', 'readwrite');
+                    var store = tx.objectStore('files');
+                    if (dbId) {
+                        store.delete(Number(dbId));
+                    } else if (fileName) {
+                        var idx = store.index('category');
+                        var req = idx.openCursor(IDBKeyRange.only(catName));
+                        req.onsuccess = function () {
+                            var cursor = req.result;
+                            if (!cursor) return;
+                            if (cursor.value.name === fileName) cursor.delete();
+                            else cursor.continue();
+                        };
                     }
-                };
-            }).catch(function () {});
+                    tx.oncomplete = function () { resolve(); };
+                    tx.onerror = tx.onabort = function () { reject(tx.error || new Error('delete failed')); };
+                });
+            }).catch(function () {
+                showImportError('Could not delete import', 'Refresh and try again.');
+            });
         }
 
         btn.remove();
@@ -2081,10 +2151,12 @@
 
     function rebuildEqChain() {
         if (!audioCtx) return;
+        var selected = (selectedBand >= 0 && selectedBand < eqBands.length) ? eqBands[selectedBand] : null;
         eqBands.forEach(function (b) {
             if (b.filter) try { b.filter.disconnect(); } catch (e) {}
         });
         eqBands.sort(function (a, b) { return a.freq - b.freq; });
+        if (selected) selectedBand = eqBands.indexOf(selected);
         eqFilters = [];
         eqBands.forEach(function (band, idx) {
             if (!band.filter) {
@@ -2118,15 +2190,10 @@
     }
 
     function addEqBand(freq, gain) {
-        var idx = eqBands.length;
-        eqBands.push({ freq: freq, gain: gain, q: 5, filter: null });
+        var band = { freq: freq, gain: gain, q: 5, filter: null };
+        eqBands.push(band);
         rebuildEqChain();
-        for (var ai = 0; ai < eqBands.length; ai++) {
-            if (eqBands[ai].freq === freq && eqBands[ai].gain === gain) {
-                idx = ai; break;
-            }
-        }
-        return idx;
+        return eqBands.indexOf(band);
     }
 
     function removeEqBand(index) {
@@ -2584,16 +2651,22 @@
     function startEqAnimation() {
         if (eqAnimating) return;
         eqAnimating = true;
-        (function tick() {
-            if (!eqAnimating) return;
+        function tick() {
+            if (!eqAnimating) { eqAnimRAF = null; return; }
             applyEqModulations();
             drawEqVisualization();
-            requestAnimationFrame(tick);
-        })();
+            eqAnimRAF = requestAnimationFrame(tick);
+        }
+        if (eqAnimRAF) cancelAnimationFrame(eqAnimRAF);
+        tick();
     }
 
     function stopEqAnimation() {
         eqAnimating = false;
+        if (eqAnimRAF) {
+            cancelAnimationFrame(eqAnimRAF);
+            eqAnimRAF = null;
+        }
     }
 
     function startAutoPitch() {
@@ -2614,7 +2687,7 @@
         }
 
         function tick() {
-            if (!autoPitchOn) return;
+            if (!autoPitchOn) { autoPitchRAF = null; return; }
             if (progress >= 1) {
                 startVal = currentVal;
                 currentTarget = Math.max(-1200, Math.min(1200, nextTarget()));
@@ -2627,13 +2700,18 @@
             DOM.pitchSlider.value = Math.round(currentVal);
             DOM.pitchValue.textContent = Math.round(currentVal) + '¢';
             updateActiveRates();
-            requestAnimationFrame(tick);
+            autoPitchRAF = requestAnimationFrame(tick);
         }
-        requestAnimationFrame(tick);
+        if (autoPitchRAF) cancelAnimationFrame(autoPitchRAF);
+        autoPitchRAF = requestAnimationFrame(tick);
     }
 
     function stopAutoPitch() {
         autoPitchOn = false;
+        if (autoPitchRAF) {
+            cancelAnimationFrame(autoPitchRAF);
+            autoPitchRAF = null;
+        }
         DOM.pitchSlider.value = '0';
         DOM.pitchValue.textContent = '0¢';
         if (DOM.pitchSpeedWrap) DOM.pitchSpeedWrap.style.display = 'none';

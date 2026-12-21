@@ -26,13 +26,7 @@ if %errorlevel% equ 0 (
     goto done
 )
 
-powershell -Command "exit" >nul 2>&1
-if %errorlevel% equ 0 (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\generate-config.ps1"
-    goto done
-)
-
-echo ERROR: Neither Node.js nor PowerShell found
+echo ERROR: Node.js not found. Install Node.js to regenerate config.js.
 echo.
 timeout /t 10 >nul
 exit /b 1

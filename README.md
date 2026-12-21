@@ -1,6 +1,6 @@
 # 🐟 FISH ＜＞＜ SOUNDBOARD
 
-A zero-dependency, zero-server browser soundboard — 684 sounds across 13 categories. Open `index.html` directly, or host the folder on GitHub Pages / any static host.
+A zero-dependency, zero-server browser soundboard — 708 sounds across 14 categories. Open `index.html` directly, or host the folder on GitHub Pages / any static host.
 
 ## Run it
 
@@ -10,8 +10,10 @@ A zero-dependency, zero-server browser soundboard — 684 sounds across 13 categ
   ```sh
   # transcode (optional, needs ffmpeg)
   pwsh scripts/convert-to-ogg.ps1
-  # rebuild the sound index
+  # rebuild the sound index (Node.js required)
   node scripts/generate-config.js
+  # optional checks
+  node scripts/test.js
   ```
 
 ## Features
@@ -42,7 +44,7 @@ A zero-dependency, zero-server browser soundboard — 684 sounds across 13 categ
 - Persisted to **IndexedDB** and restored on reload
 - Fully featured (loop / skip / speed / pitch / EQ all apply)
 
-**Offline** — a service worker caches audio via stale-while-revalidate, so replays are instant and replaced sounds still propagate.
+**Offline** — a service worker caches the app shell for offline launch and caches audio via stale-while-revalidate, so replays are instant and replaced sounds still propagate.
 
 ## How it's built
 
@@ -51,9 +53,14 @@ A zero-dependency, zero-server browser soundboard — 684 sounds across 13 categ
 | `index.html` | Markup + CRT-green terminal styling |
 | `config.js` | Auto-generated `window.SOUND_CONFIG` map of `folder → [[filename, size], ...]` |
 | `app.js` | Audio engine (Web Audio graph + `Audio()` fallback), UI, drag/drop, persistence |
-| `sw.js` | Service worker — audio cache (stale-while-revalidate) |
+| `brickwall-limiter.js` | AudioWorklet lookahead limiter |
+| `bitcrusher-processor.js` | AudioWorklet bitcrusher |
+| `sw.js` | Service worker — app shell + audio cache (stale-while-revalidate) |
+| `RUN.bat` | Windows: convert audio and rebuild `config.js` |
 | `scripts/generate-config.js` | Walks `audio/`, emits `config.js` |
 | `scripts/convert-to-ogg.ps1` | ffmpeg transcode of non-OGG sources to Vorbis |
+| `scripts/test.js` | Node checks for `config.js` and the limiter |
+| `.github/workflows/auto-generate-config.yml` | Rebuilds and commits `config.js` when audio changes |
 
 The audio signal chain:
 
