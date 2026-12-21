@@ -1479,6 +1479,14 @@
             btn.classList.remove('needs-reset');
         }
 
+        // Double-click any range slider to reset it to its default value.
+        document.addEventListener('dblclick', function (e) {
+            var slider = e.target.closest ? e.target.closest('input[type="range"]') : null;
+            if (!slider || slider.disabled) return;
+            slider.value = slider.defaultValue;
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+
         document.addEventListener('input', function (e) {
             if (e.target.matches('#controls-bar input[type="range"]')) {
                 updateResetBtn();

@@ -20,6 +20,7 @@ A zero-dependency, zero-server browser soundboard — 708 sounds across 14 categ
 
 **Playback**
 - Independent **speed** and **pitch** (cents) sliders, with reset buttons
+- **Double-click any slider** to reset it to its default value
 - Per-sound **loop**, **±10s skip**, **stop**, and **download**
 - **Distortion** (WaveShaper) and a **bass boost** toggle
 - A master **limiter** (20:1 compressor) with a live dB meter you can drag to set the threshold
