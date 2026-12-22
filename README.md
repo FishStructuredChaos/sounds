@@ -37,6 +37,7 @@ A zero-dependency, zero-server browser soundboard — 708 sounds across 14 categ
 - **Random from enabled** (also the `Space` key)
 - Per-category **enable/disable**, persisted to `localStorage`
 - **Favorites** — star any sound (online or imported), persisted to `localStorage`, with a star toggle next to search to show only favorites
+- **Local rename** — click and hold a sound to rename it for this browser; renamed labels show in yellow, persisted to `localStorage`
 - **Now Playing** tiles with one-click stop
 - "Paint" by dragging across buttons to toggle loops or fire a whole row at once
 - Lazy category rendering — only expanded categories build their buttons

@@ -1103,6 +1103,9 @@
             line-height: 1.2;
             min-height: 0;
             text-shadow: 0 0 4px rgba(0, 255, 0, 0.4);
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
         }
 
         .sound-btn.playing {
@@ -1210,6 +1213,46 @@
         .fav-btn.is-fav {
             opacity: 1;
             text-shadow: 0 0 6px rgba(255, 215, 0, 0.8);
+        }
+
+        .sound-name.is-renamed {
+            color: #ffd700;
+            text-shadow: 0 0 4px rgba(255, 215, 0, 0.55);
+        }
+        .sound-btn:hover .sound-name.is-renamed,
+        .sound-btn:active .sound-name.is-renamed,
+        .sound-btn.playing .sound-name.is-renamed {
+            color: #000;
+            text-shadow: none;
+        }
+
+        .rename-input {
+            position: absolute;
+            top: 50%;
+            left: 6px;
+            right: 6px;
+            transform: translateY(-50%);
+            width: calc(100% - 12px);
+            z-index: 7;
+            background: #000;
+            color: #ffd700;
+            border: 1px solid #ffd700;
+            padding: 3px 2px;
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+            font-size: 0.75rem;
+            font-weight: bold;
+            text-align: center;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            outline: none;
+            user-select: text;
+            -webkit-user-select: text;
+        }
+        .sound-btn.renaming .sound-name {
+            visibility: hidden;
+        }
+        .sound-btn.renaming .download-btn {
+            opacity: 0.25;
         }
 
         .delete-single-btn {

@@ -79,7 +79,9 @@
     let pendingLocalFavId = 0;
 
     var FAVORITES_KEY = 'favoriteSounds';
+    var CUSTOM_NAMES_KEY = 'customSoundNames';
     let favorites = loadFavorites();
+    let customNames = loadCustomNames();
     let favOnly = false;
 
     function loadFavorites() {
@@ -97,12 +99,67 @@
         } catch (e) {}
     }
 
-    function favoriteKey(btn) {
+    function loadCustomNames() {
+        try {
+            var stored = JSON.parse(localStorage.getItem(CUSTOM_NAMES_KEY) || '{}');
+            if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+            var clean = {};
+            Object.keys(stored).forEach(function (key) {
+                if (typeof stored[key] === 'string' && stored[key].trim()) clean[key] = stored[key];
+            });
+            return clean;
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function saveCustomNames() {
+        try {
+            localStorage.setItem(CUSTOM_NAMES_KEY, JSON.stringify(customNames));
+        } catch (e) {}
+    }
+
+    function soundKey(btn) {
         return btn.dataset.favKey || btn.dataset.path;
     }
 
     function isFavorite(btn) {
-        return favorites.indexOf(favoriteKey(btn)) !== -1;
+        return favorites.indexOf(soundKey(btn)) !== -1;
+    }
+
+    function hasCustomName(key) {
+        return Object.prototype.hasOwnProperty.call(customNames, key);
+    }
+
+    function setSoundNameFont(btn, name) {
+        var len = name.length;
+        if (len <= 5) btn.style.fontSize = '1.3rem';
+        else if (len <= 9) btn.style.fontSize = '1.0rem';
+        else if (len <= 14) btn.style.fontSize = '0.85rem';
+        else if (len <= 22) btn.style.fontSize = '0.7rem';
+        else btn.style.fontSize = '0.6rem';
+    }
+
+    function applySoundName(btn) {
+        var nameSpan = btn.querySelector('.sound-name');
+        if (!nameSpan) return;
+        var key = soundKey(btn);
+        var renamed = hasCustomName(key);
+        var name = renamed ? customNames[key] : (btn.dataset.originalName || '');
+        nameSpan.textContent = name;
+        nameSpan.classList.toggle('is-renamed', renamed);
+        btn.dataset.search = name;
+        setSoundNameFont(btn, name);
+    }
+
+    function saveSoundName(btn, name) {
+        var key = soundKey(btn);
+        if (name === (btn.dataset.originalName || '')) delete customNames[key];
+        else customNames[key] = name;
+        saveCustomNames();
+        applySoundName(btn);
+        setFavoriteButtonState(btn);
+        if (favOnly || DOM.searchInput.value.trim() !== '') filterSounds();
     }
 
     function setFavoriteButtonState(btn) {
@@ -126,7 +183,7 @@
         btn.setAttribute('aria-label', btn.title);
     }
 
-    function migrateFavoriteKey(btn, newKey) {
+    function migrateSoundKey(btn, newKey) {
         var oldKey = btn.dataset.favKey;
         if (!oldKey || oldKey === newKey) return;
         var fi = favorites.indexOf(oldKey);
@@ -136,12 +193,19 @@
             saveFavorites();
             if (DOM.favFilterBtn) updateFavoriteFilterUI();
         }
+        var movedName = hasCustomName(oldKey);
+        if (movedName) {
+            if (!hasCustomName(newKey)) customNames[newKey] = customNames[oldKey];
+            delete customNames[oldKey];
+            saveCustomNames();
+        }
         btn.dataset.favKey = newKey;
+        if (movedName) applySoundName(btn);
         setFavoriteButtonState(btn);
     }
 
     function toggleFavorite(btn) {
-        var key = favoriteKey(btn);
+        var key = soundKey(btn);
         var fi = favorites.indexOf(key);
         if (fi === -1) favorites.push(key);
         else favorites.splice(fi, 1);
@@ -151,11 +215,16 @@
         if (favOnly) filterSounds();
     }
 
-    function forgetFavorite(btn) {
-        var fi = favorites.indexOf(favoriteKey(btn));
+    function forgetSoundPrefs(btn) {
+        var key = soundKey(btn);
+        var fi = favorites.indexOf(key);
         if (fi !== -1) {
             favorites.splice(fi, 1);
             saveFavorites();
+        }
+        if (hasCustomName(key)) {
+            delete customNames[key];
+            saveCustomNames();
         }
         updateFavoriteFilterUI();
         if (favOnly) filterSounds();
@@ -305,7 +374,7 @@
                         req.onsuccess = function () {
                             if (buttons && buttons[index]) {
                                 buttons[index].dataset.dbId = String(req.result);
-                                migrateFavoriteKey(buttons[index], 'local-id:' + req.result);
+                                migrateSoundKey(buttons[index], 'local-id:' + req.result);
                             }
                         };
                     })(i);
@@ -647,24 +716,65 @@
         }
     }
 
+    function startRenameSound(btn, onEditClick) {
+        if (!btn.isConnected || btn.querySelector('.rename-input')) return;
+        var nameSpan = btn.querySelector('.sound-name');
+        if (!nameSpan) return;
+        var input = document.createElement('input');
+        input.className = 'rename-input';
+        input.type = 'text';
+        input.value = nameSpan.textContent;
+        input.maxLength = 40;
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.setAttribute('aria-label', 'Rename "' + nameSpan.textContent + '"');
+        var done = false;
+        function finish(save) {
+            if (done) return;
+            done = true;
+            var value = input.value.trim();
+            input.remove();
+            btn.classList.remove('renaming');
+            if (save && value) saveSoundName(btn, value);
+        }
+        input.addEventListener('keydown', function (e) {
+            e.stopPropagation();
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                finish(true);
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                finish(false);
+            }
+        });
+        input.addEventListener('blur', function () { finish(true); });
+        input.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+        input.addEventListener('click', function (e) {
+            e.stopPropagation();
+            if (onEditClick) onEditClick();
+        });
+        btn.appendChild(input);
+        btn.classList.add('renaming');
+        input.focus();
+        input.select();
+    }
+
     // Builds a fully-wired sound button shared by online and imported sounds.
     // opts: { name, path, fileName?, fileSize?, isLocal, favKey? }
     function createSoundButton(opts) {
         var btn = document.createElement('button');
         btn.className = 'sound-btn';
-        btn.textContent = opts.name;
+        btn.dataset.originalName = opts.name;
         btn.dataset.search = opts.name;
         btn.dataset.path = opts.path;
         btn.dataset.favKey = opts.favKey || opts.path;
         if (opts.fileName) btn.dataset.fileName = opts.fileName;
         if (opts.isLocal) btn.dataset.local = '1';
 
-        var len = opts.name.length;
-        if (len <= 5) btn.style.fontSize = '1.3rem';
-        else if (len <= 9) btn.style.fontSize = '1.0rem';
-        else if (len <= 14) btn.style.fontSize = '0.85rem';
-        else if (len <= 22) btn.style.fontSize = '0.7rem';
-        else btn.style.fontSize = '0.6rem';
+        var nameSpan = document.createElement('span');
+        nameSpan.className = 'sound-name';
+        btn.appendChild(nameSpan);
+        applySoundName(btn);
 
         if (opts.fileSize && opts.fileSize > 0) {
             var sizeText = document.createElement('span');
@@ -730,8 +840,51 @@
             btn.appendChild(downloadBtn);
         }
 
+        var holdTimer = null;
+        var holdStart = null;
+        var holdFired = false;
+        function cancelHold() {
+            if (holdTimer) {
+                clearTimeout(holdTimer);
+                holdTimer = null;
+            }
+            holdStart = null;
+        }
+        btn.addEventListener('pointerdown', function (e) {
+            if (btn.classList.contains('renaming') || e.target.closest('.stop-single-btn, .loop-btn, .fav-btn, .delete-single-btn, .download-btn, .skip-btn, .rename-input')) return;
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            cancelHold();
+            holdFired = false;
+            holdStart = { x: e.clientX, y: e.clientY };
+            holdTimer = setTimeout(function () {
+                holdTimer = null;
+                holdStart = null;
+                if (!btn.isConnected) return;
+                holdFired = true;
+                startRenameSound(btn, function () { holdFired = false; });
+            }, 600);
+        });
+        btn.addEventListener('pointermove', function (e) {
+            if (!holdTimer || !holdStart) return;
+            if (Math.abs(e.clientX - holdStart.x) >= 4 || Math.abs(e.clientY - holdStart.y) >= 4) cancelHold();
+        });
+        btn.addEventListener('pointerup', function () {
+            cancelHold();
+            if (holdFired) setTimeout(function () { holdFired = false; }, 400);
+        });
+        btn.addEventListener('pointercancel', function () {
+            cancelHold();
+            holdFired = false;
+        });
+        btn.addEventListener('pointerleave', cancelHold);
+        btn.addEventListener('contextmenu', function (e) {
+            if (holdTimer || holdFired || btn.classList.contains('renaming')) e.preventDefault();
+        });
+
         btn.addEventListener('click', function (e) {
             if (e.target.closest('.download-btn')) return;
+            if (e.target.closest('.rename-input')) return;
+            if (holdFired) { holdFired = false; return; }
             if (e.target.closest('.fav-btn')) { toggleFavorite(this); return; }
             if (e.target.closest('.stop-single-btn')) { stopSingle(this); return; }
             if (e.target.closest('.delete-single-btn')) { deleteLocalSound(this); return; }
@@ -1171,7 +1324,8 @@
         });
 
         document.addEventListener('keydown', function (e) {
-            if (e.code === 'Space' && e.target !== DOM.searchInput) {
+            var tag = e.target && e.target.tagName;
+            if (e.code === 'Space' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !(e.target && e.target.isContentEditable)) {
                 e.preventDefault();
                 DOM.randomBtn.click();
             }
@@ -1186,7 +1340,7 @@
                 paintLoopDrag = false;
                 return;
             }
-            if (e.target.closest('.stop-single-btn, .download-btn, .skip-btn, .fav-btn')) return;
+            if (e.target.closest('.stop-single-btn, .download-btn, .skip-btn, .fav-btn, .rename-input')) return;
             var sb = e.target.closest('.sound-btn');
             if (sb) {
                 paintPlaying = { startBtn: sb };
@@ -2015,7 +2169,7 @@
         for (var i = 0; i < btns.length; i++) {
             var btn = btns[i];
             var path = btn.dataset.path;
-            forgetFavorite(btn);
+            forgetSoundPrefs(btn);
             stopSingle(btn);
             var pi = allSounds.indexOf(path);
             if (pi !== -1) allSounds.splice(pi, 1);
@@ -2033,7 +2187,7 @@
         var dbId = btn.dataset.dbId;
         if (!confirm('Delete "' + (btn.dataset.search || btn.textContent.trim()) + '" from "' + catName + '"?')) return;
 
-        forgetFavorite(btn);
+        forgetSoundPrefs(btn);
         stopSingle(btn);
         var path = btn.dataset.path;
         if (path && path.indexOf('blob:') === 0) {
