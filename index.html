@@ -140,6 +140,29 @@
             background: #00ff00;
             color: #000;
         }
+        .controller-bar .fav-filter-btn {
+            background: #000;
+            color: #ffd700;
+            border: 1px solid #00ff00;
+            padding: 2px 6px;
+            font-size: 0.95rem;
+            font-family: 'Segoe UI Symbol', 'Segoe UI', Tahoma, sans-serif;
+            cursor: pointer;
+            line-height: 1;
+            height: 32px;
+            flex-shrink: 0;
+        }
+        .controller-bar .fav-filter-btn:hover {
+            background: #ffd700;
+            border-color: #ffd700;
+            color: #000;
+        }
+        .controller-bar .fav-filter-btn.active {
+            background: #ffd700;
+            border-color: #ffd700;
+            color: #000;
+            box-shadow: 0 0 6px rgba(255, 215, 0, 0.5);
+        }
         .controller-bar .cb-right .cb-toggle-btn {
             background: #000;
             color: #00ff00;
@@ -1032,6 +1055,9 @@
             opacity: 0.4;
             border-color: #ff4444;
         }
+        .category-container.fav-hidden {
+            display: none;
+        }
         .category-container.cat-disabled .category-title {
             color: #ff4444;
             border-bottom-color: #ff4444;
@@ -1151,6 +1177,39 @@
             opacity: 1;
             color: #ff0000;
             text-shadow: 0 0 10px rgba(255, 0, 0, 0.9);
+        }
+
+        .fav-btn {
+            position: absolute;
+            top: 2px;
+            right: 2px;
+            background: transparent;
+            color: #ffd700;
+            border: none;
+            font-family: 'Segoe UI Symbol', 'Segoe UI', Tahoma, sans-serif;
+            font-size: 1rem;
+            font-weight: bold;
+            cursor: pointer;
+            z-index: 6;
+            line-height: 1;
+            padding: 0;
+            width: 20px;
+            height: 20px;
+            opacity: 0.35;
+            transition: opacity 0.1s ease, transform 0.1s ease, text-shadow 0.1s ease;
+        }
+        .sound-btn:hover .fav-btn {
+            opacity: 0.85;
+        }
+        .fav-btn:hover,
+        .fav-btn:focus-visible {
+            opacity: 1;
+            transform: scale(1.2);
+            text-shadow: 0 0 6px rgba(255, 215, 0, 0.7);
+        }
+        .fav-btn.is-fav {
+            opacity: 1;
+            text-shadow: 0 0 6px rgba(255, 215, 0, 0.8);
         }
 
         .delete-single-btn {
@@ -1360,6 +1419,12 @@
                 bottom: -30px;
                 width: 30px;
                 height: 24px;
+            }
+
+            .fav-btn {
+                font-size: 0.9rem;
+                width: 18px;
+                height: 18px;
             }
 
             .controls-bar {
@@ -1651,6 +1716,11 @@
                 padding: 1px 4px;
                 height: 22px;
             }
+            .controller-bar .fav-filter-btn {
+                font-size: 0.8rem;
+                padding: 1px 4px;
+                height: 22px;
+            }
             .controller-bar .cb-right .cb-toggle-btn {
                 width: 22px;
                 height: 22px;
@@ -1687,6 +1757,11 @@
                 padding: 1px 3px;
                 height: 20px;
             }
+            .controller-bar .fav-filter-btn {
+                font-size: 0.7rem;
+                padding: 1px 3px;
+                height: 20px;
+            }
             .controller-bar .cb-right .cb-toggle-btn {
                 width: 20px;
                 height: 20px;
@@ -1715,6 +1790,7 @@
                     </div>
                     <button id="cb-stop-btn" class="cb-stop-btn" title="Stop all">⏹</button>
                     <input type="text" id="search-input" placeholder="🔍 SEARCH" autocomplete="off">
+                    <button id="fav-filter-btn" class="fav-filter-btn" title="Show favorites only" aria-pressed="false">&#9733;</button>
                 </div>
                 <div class="cb-right">
                     <button id="hide-controls-btn" class="cb-toggle-btn" title="Show controls">▲</button>
@@ -1831,6 +1907,7 @@
             <button id="random-btn">🎲 RANDOM FROM ENABLED 🎲</button>
         </div>
         <div class="drag-hint">💡 Drag & drop audio files or folders anywhere on this page</div>
+        <div id="favorites-empty" class="no-results" style="display:none">&#9733; NO FAVORITES TO SHOW - CLICK A STAR ON ANY SOUND</div>
         <div id="soundboard"></div>
         <button id="back-to-top" title="Back to top">▲ TOP</button>
     </div>

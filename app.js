@@ -8,6 +8,7 @@
         totalCount: document.getElementById('total-count'),
         controlsBar: document.getElementById('controls-bar'),
         searchInput: document.getElementById('search-input'),
+        favFilterBtn: document.getElementById('fav-filter-btn'),
         volumeSlider: document.getElementById('volume-slider'),
         speedSlider: document.getElementById('speed-slider'),
         speedValue: document.getElementById('speed-value'),
@@ -75,6 +76,90 @@
     let localCatCounter = 0;
     let baseTotal = 0;
     let importDB = null;
+    let pendingLocalFavId = 0;
+
+    var FAVORITES_KEY = 'favoriteSounds';
+    let favorites = loadFavorites();
+    let favOnly = false;
+
+    function loadFavorites() {
+        try {
+            var stored = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
+            return Array.isArray(stored) ? stored : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function saveFavorites() {
+        try {
+            localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites));
+        } catch (e) {}
+    }
+
+    function favoriteKey(btn) {
+        return btn.dataset.favKey || btn.dataset.path;
+    }
+
+    function isFavorite(btn) {
+        return favorites.indexOf(favoriteKey(btn)) !== -1;
+    }
+
+    function setFavoriteButtonState(btn) {
+        var favBtn = btn.querySelector('.fav-btn');
+        if (!favBtn) return;
+        var on = isFavorite(btn);
+        favBtn.textContent = on ? '\u2605' : '\u2606';
+        favBtn.classList.toggle('is-fav', on);
+        favBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        var name = btn.dataset.search || 'sound';
+        favBtn.title = on ? 'Remove "' + name + '" from favorites' : 'Add "' + name + '" to favorites';
+        favBtn.setAttribute('aria-label', favBtn.title);
+    }
+
+    function updateFavoriteFilterUI() {
+        var btn = DOM.favFilterBtn;
+        if (!btn) return;
+        btn.classList.toggle('active', favOnly);
+        btn.setAttribute('aria-pressed', favOnly ? 'true' : 'false');
+        btn.title = (favOnly ? 'Show all sounds' : 'Show favorites only') + ' (' + favorites.length + ' favorite' + (favorites.length === 1 ? '' : 's') + ')';
+        btn.setAttribute('aria-label', btn.title);
+    }
+
+    function migrateFavoriteKey(btn, newKey) {
+        var oldKey = btn.dataset.favKey;
+        if (!oldKey || oldKey === newKey) return;
+        var fi = favorites.indexOf(oldKey);
+        if (fi !== -1) {
+            if (favorites.indexOf(newKey) === -1) favorites[fi] = newKey;
+            else favorites.splice(fi, 1);
+            saveFavorites();
+            if (DOM.favFilterBtn) updateFavoriteFilterUI();
+        }
+        btn.dataset.favKey = newKey;
+        setFavoriteButtonState(btn);
+    }
+
+    function toggleFavorite(btn) {
+        var key = favoriteKey(btn);
+        var fi = favorites.indexOf(key);
+        if (fi === -1) favorites.push(key);
+        else favorites.splice(fi, 1);
+        saveFavorites();
+        setFavoriteButtonState(btn);
+        updateFavoriteFilterUI();
+        if (favOnly) filterSounds();
+    }
+
+    function forgetFavorite(btn) {
+        var fi = favorites.indexOf(favoriteKey(btn));
+        if (fi !== -1) {
+            favorites.splice(fi, 1);
+            saveFavorites();
+        }
+        updateFavoriteFilterUI();
+        if (favOnly) filterSounds();
+    }
 
     var SUPPORTED_EXTS = /\.(mp3|wav|ogg|flac|m4a|aac|opus|webm)$/i;
 
@@ -218,7 +303,10 @@
                     (function (index) {
                         var req = store.add({ name: files[index].name, data: files[index], category: catName, timestamp: Date.now() });
                         req.onsuccess = function () {
-                            if (buttons && buttons[index]) buttons[index].dataset.dbId = String(req.result);
+                            if (buttons && buttons[index]) {
+                                buttons[index].dataset.dbId = String(req.result);
+                                migrateFavoriteKey(buttons[index], 'local-id:' + req.result);
+                            }
                         };
                     })(i);
                 }
@@ -470,6 +558,7 @@
                 else if (!isDisabled && idx !== -1) arr.splice(idx, 1);
                 localStorage.setItem('disabledCategories', JSON.stringify(arr));
             } catch (e) {}
+            filterSounds();
         };
         return btnEl;
     }
@@ -559,13 +648,14 @@
     }
 
     // Builds a fully-wired sound button shared by online and imported sounds.
-    // opts: { name, path, fileName?, fileSize?, isLocal }
+    // opts: { name, path, fileName?, fileSize?, isLocal, favKey? }
     function createSoundButton(opts) {
         var btn = document.createElement('button');
         btn.className = 'sound-btn';
         btn.textContent = opts.name;
         btn.dataset.search = opts.name;
         btn.dataset.path = opts.path;
+        btn.dataset.favKey = opts.favKey || opts.path;
         if (opts.fileName) btn.dataset.fileName = opts.fileName;
         if (opts.isLocal) btn.dataset.local = '1';
 
@@ -598,6 +688,10 @@
         loopBtn.title = 'Toggle loop';
         loopBtn.dataset.loop = 'false';
         btn.appendChild(loopBtn);
+
+        var favBtn = document.createElement('button');
+        favBtn.className = 'fav-btn';
+        btn.appendChild(favBtn);
 
         if (opts.isLocal) {
             var delBtn = document.createElement('button');
@@ -638,6 +732,7 @@
 
         btn.addEventListener('click', function (e) {
             if (e.target.closest('.download-btn')) return;
+            if (e.target.closest('.fav-btn')) { toggleFavorite(this); return; }
             if (e.target.closest('.stop-single-btn')) { stopSingle(this); return; }
             if (e.target.closest('.delete-single-btn')) { deleteLocalSound(this); return; }
             if (e.target.closest('.loop-btn')) {
@@ -651,6 +746,7 @@
             if (paintPlayDrag) { paintPlayDrag = false; return; }
             playSound(this.dataset.path, this);
         });
+        setFavoriteButtonState(btn);
 
         return btn;
     }
@@ -1052,6 +1148,16 @@
             filterSounds();
         });
 
+        if (DOM.favFilterBtn) {
+            DOM.favFilterBtn.addEventListener('click', function () {
+                favOnly = !favOnly;
+                if (favOnly) loadAllCategories();
+                updateFavoriteFilterUI();
+                filterSounds();
+            });
+        }
+        updateFavoriteFilterUI();
+
         var backBtn = document.getElementById('back-to-top');
         backBtn.addEventListener('click', function () {
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1080,7 +1186,7 @@
                 paintLoopDrag = false;
                 return;
             }
-            if (e.target.closest('.stop-single-btn, .download-btn, .skip-btn')) return;
+            if (e.target.closest('.stop-single-btn, .download-btn, .skip-btn, .fav-btn')) return;
             var sb = e.target.closest('.sound-btn');
             if (sb) {
                 paintPlaying = { startBtn: sb };
@@ -1626,12 +1732,14 @@
             var blobUrl = URL.createObjectURL(file);
             var cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/_/g, ' ');
 
+            var favKey = (dbId !== null && dbId !== undefined) ? 'local-id:' + dbId : 'local-pending:' + (++pendingLocalFavId);
             var btn = createSoundButton({
                 name: cleanName,
                 path: blobUrl,
                 fileName: file.name,
                 fileSize: file.size,
-                isLocal: true
+                isLocal: true,
+                favKey: favKey
             });
             if (dbId !== null && dbId !== undefined) btn.dataset.dbId = String(dbId);
             newButtons.push(btn);
@@ -1907,6 +2015,7 @@
         for (var i = 0; i < btns.length; i++) {
             var btn = btns[i];
             var path = btn.dataset.path;
+            forgetFavorite(btn);
             stopSingle(btn);
             var pi = allSounds.indexOf(path);
             if (pi !== -1) allSounds.splice(pi, 1);
@@ -1924,6 +2033,7 @@
         var dbId = btn.dataset.dbId;
         if (!confirm('Delete "' + (btn.dataset.search || btn.textContent.trim()) + '" from "' + catName + '"?')) return;
 
+        forgetFavorite(btn);
         stopSingle(btn);
         var path = btn.dataset.path;
         if (path && path.indexOf('blob:') === 0) {
@@ -1973,9 +2083,11 @@
 
     function filterSounds() {
         var query = DOM.searchInput.value.toLowerCase().trim();
+        var filtering = query !== '' || favOnly;
         var categories = document.querySelectorAll('.category-container');
         var matched = [];
         var unmatched = [];
+        var anyVisible = false;
 
         for (var ci = 0; ci < categories.length; ci++) {
             var cat = categories[ci];
@@ -1988,12 +2100,13 @@
                 for (var bi2 = 0; bi2 < buttons.length; bi2++) {
                     buttons[bi2].classList.add('hidden');
                 }
-                if (query !== '') unmatched.push(cat);
+                cat.classList.toggle('fav-hidden', favOnly);
+                if (filtering) unmatched.push(cat);
                 else matched.push(cat);
                 continue;
             }
 
-            if (query !== '') {
+            if (filtering) {
                 title.classList.remove('collapsed');
                 grid.classList.remove('collapsed');
             }
@@ -2001,7 +2114,7 @@
             for (var bi = 0; bi < buttons.length; bi++) {
                 var btn = buttons[bi];
                 var text = (btn.dataset.search || btn.textContent).toLowerCase();
-                var match = query === '' || text.indexOf(query) !== -1;
+                var match = (query === '' || text.indexOf(query) !== -1) && (!favOnly || isFavorite(btn));
 
                 if (match) {
                     btn.classList.remove('hidden');
@@ -2010,26 +2123,40 @@
                     btn.classList.add('hidden');
                 }
             }
+            if (hasVisible) anyVisible = true;
 
             var existingNoResults = cat.querySelector('.no-results');
-            if (!hasVisible && query !== '') {
-                if (!existingNoResults) {
-                    var msg = document.createElement('div');
-                    msg.className = 'no-results';
-                    msg.textContent = '╳ NO MATCHES';
-                    grid.parentNode.insertBefore(msg, grid.nextSibling);
-                }
+            if (favOnly) {
+                cat.classList.toggle('fav-hidden', !hasVisible);
+                if (existingNoResults) existingNoResults.remove();
             } else {
-                if (existingNoResults) {
-                    existingNoResults.remove();
+                cat.classList.remove('fav-hidden');
+                if (!hasVisible && query !== '') {
+                    if (!existingNoResults) {
+                        var msg = document.createElement('div');
+                        msg.className = 'no-results';
+                        msg.textContent = '╳ NO MATCHES';
+                        grid.parentNode.insertBefore(msg, grid.nextSibling);
+                    }
+                } else {
+                    if (existingNoResults) {
+                        existingNoResults.remove();
+                    }
                 }
             }
 
             if (hasVisible) matched.push(cat);
-            else unmatched.push(cat);
+            else if (filtering) unmatched.push(cat);
+            else matched.push(cat);
         }
 
-        if (query !== '') {
+        var emptyEl = document.getElementById('favorites-empty');
+        if (emptyEl) {
+            emptyEl.style.display = (favOnly && !anyVisible) ? 'block' : 'none';
+            emptyEl.textContent = query !== '' ? 'NO MATCHES' : '\u2605 NO FAVORITES TO SHOW - CLICK A STAR ON ANY SOUND';
+        }
+
+        if (filtering) {
             matched.concat(unmatched).forEach(function (c) {
                 DOM.soundboard.appendChild(c);
             });
