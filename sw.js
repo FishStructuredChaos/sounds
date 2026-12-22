@@ -1,5 +1,5 @@
 // Bump CACHE to discard old app shell/audio entries; config pruning removes deleted sounds.
-var CACHE = 'soundboard-v5';
+var CACHE = 'soundboard-v6';
 var CACHE_PREFIX = 'soundboard-';
 var AUDIO_RE = /\.(mp3|wav|ogg|flac|m4a|aac|opus|webm)$/i;
 var SHELL = ['index.html', 'app.js', 'config.js'];

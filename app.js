@@ -230,6 +230,215 @@
         if (favOnly) filterSounds();
     }
 
+    function refreshSoundPrefs() {
+        var btns = DOM.soundboard.querySelectorAll('.sound-btn');
+        for (var i = 0; i < btns.length; i++) {
+            applySoundName(btns[i]);
+            setFavoriteButtonState(btns[i]);
+        }
+        updateFavoriteFilterUI();
+        if (favOnly || DOM.searchInput.value.trim() !== '') filterSounds();
+    }
+
+    function readAllImports() {
+        return openImportDB().then(function (db) {
+            return new Promise(function (resolve, reject) {
+                var tx = db.transaction('files', 'readonly');
+                var req = tx.objectStore('files').getAll();
+                req.onsuccess = function () { resolve(req.result || []); };
+                req.onerror = function () { reject(req.error); };
+            });
+        });
+    }
+
+    function blobToBase64(blob) {
+        return new Promise(function (resolve, reject) {
+            var reader = new FileReader();
+            reader.onload = function () {
+                var text = String(reader.result);
+                resolve(text.slice(text.indexOf(',') + 1));
+            };
+            reader.onerror = function () { reject(reader.error); };
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    function base64ToBytes(base64) {
+        var binary = atob(base64);
+        var bytes = new Uint8Array(binary.length);
+        for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return bytes;
+    }
+
+    function exportAllSoundData() {
+        readAllImports().then(function (entries) {
+            return Promise.all(entries.map(function (entry) {
+                var file = entry.data;
+                return blobToBase64(file).then(function (data) {
+                    return {
+                        id: entry.id,
+                        name: entry.name || (file && file.name) || 'sound',
+                        category: entry.category || 'MY SOUNDS',
+                        type: (file && file.type) || '',
+                        timestamp: entry.timestamp || 0,
+                        data: data
+                    };
+                });
+            }));
+        }).then(function (localSounds) {
+            var data = {
+                app: 'fish-soundboard',
+                version: 2,
+                exportedAt: new Date().toISOString(),
+                favorites: favorites.slice(),
+                customNames: Object.assign({}, customNames),
+                localSounds: localSounds
+            };
+            var blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+            var url = URL.createObjectURL(blob);
+            var link = document.createElement('a');
+            link.href = url;
+            link.download = 'soundboard-backup.json';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        }).catch(function () {
+            showImportError('Could not export backup', 'Could not read your imported sounds from browser storage.');
+        });
+    }
+
+    function prepareLocalSounds(list) {
+        if (list === undefined) return [];
+        if (!Array.isArray(list)) throw new Error('invalid local sounds');
+        return list.map(function (sound) {
+            if (!sound || typeof sound !== 'object' ||
+                (typeof sound.id !== 'number' && typeof sound.id !== 'string') ||
+                typeof sound.name !== 'string' || !sound.name.trim() ||
+                typeof sound.category !== 'string' || !sound.category.trim() ||
+                typeof sound.data !== 'string' || !sound.data) {
+                throw new Error('invalid local sound');
+            }
+            return {
+                id: sound.id,
+                name: sound.name,
+                category: sound.category,
+                type: typeof sound.type === 'string' ? sound.type : '',
+                timestamp: typeof sound.timestamp === 'number' ? sound.timestamp : 0,
+                bytes: base64ToBytes(sound.data)
+            };
+        });
+    }
+
+    function importLocalSounds(localSounds) {
+        if (localSounds.length === 0) return Promise.resolve({ idMap: {}, added: [] });
+        return openImportDB().then(function (db) {
+            return new Promise(function (resolve, reject) {
+                var tx = db.transaction('files', 'readwrite');
+                var store = tx.objectStore('files');
+                var idMap = {};
+                var added = [];
+                var getAll = store.getAll();
+                getAll.onsuccess = function () {
+                    var existing = getAll.result || [];
+                    var bySig = {};
+                    existing.forEach(function (entry) {
+                        bySig[entry.category + '\u0000' + entry.name + '\u0000' + entry.timestamp] = entry.id;
+                    });
+                    localSounds.forEach(function (sound) {
+                        var sig = sound.category + '\u0000' + sound.name + '\u0000' + sound.timestamp;
+                        if (bySig[sig] !== undefined) {
+                            idMap[String(sound.id)] = bySig[sig];
+                            return;
+                        }
+                        var file = new File([sound.bytes], sound.name, { type: sound.type || 'application/octet-stream' });
+                        var req = store.add({ name: sound.name, data: file, category: sound.category, timestamp: sound.timestamp });
+                        req.onsuccess = function () {
+                            idMap[String(sound.id)] = req.result;
+                            bySig[sig] = req.result;
+                            added.push({ file: file, dbId: req.result, category: sound.category });
+                        };
+                    });
+                };
+                tx.oncomplete = function () { resolve({ idMap: idMap, added: added }); };
+                tx.onerror = tx.onabort = function () { reject(tx.error || new Error('backup import failed')); };
+            });
+        });
+    }
+
+    function remapImportedKey(key, idMap) {
+        if (key.indexOf('local-id:') !== 0) return key;
+        var oldId = key.slice('local-id:'.length);
+        return Object.prototype.hasOwnProperty.call(idMap, oldId) ? 'local-id:' + idMap[oldId] : key;
+    }
+
+    function applyImportedData(data) {
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return Promise.reject(new Error('invalid backup'));
+        var hasFavorites = Array.isArray(data.favorites);
+        var hasNames = data.customNames && typeof data.customNames === 'object' && !Array.isArray(data.customNames);
+        var hasLocal = Array.isArray(data.localSounds);
+        if (!hasFavorites && !hasNames && !hasLocal) return Promise.reject(new Error('invalid backup'));
+        var prepared;
+        try {
+            prepared = prepareLocalSounds(data.localSounds);
+        } catch (e) {
+            return Promise.reject(e);
+        }
+        return importLocalSounds(prepared).then(function (result) {
+            if (hasFavorites) {
+                data.favorites.forEach(function (key) {
+                    if (typeof key !== 'string' || !key) return;
+                    var mapped = remapImportedKey(key, result.idMap);
+                    if (favorites.indexOf(mapped) === -1) favorites.push(mapped);
+                });
+            }
+            if (hasNames) {
+                Object.keys(data.customNames).forEach(function (key) {
+                    var name = data.customNames[key];
+                    if (!key || typeof name !== 'string' || !name.trim()) return;
+                    customNames[remapImportedKey(key, result.idMap)] = name.trim().slice(0, 40);
+                });
+            }
+            saveFavorites();
+            saveCustomNames();
+            var groups = {};
+            result.added.forEach(function (entry) {
+                if (!groups[entry.category]) groups[entry.category] = [];
+                groups[entry.category].push({ file: entry.file, dbId: entry.dbId });
+            });
+            Object.keys(groups).forEach(function (category) {
+                loadLocalFiles(groups[category], category, true);
+            });
+            refreshSoundPrefs();
+            var existingCount = prepared.length - result.added.length;
+            var msg = result.added.length + ' new local sound' + (result.added.length === 1 ? '' : 's');
+            if (existingCount > 0) msg += ' (' + existingCount + ' already present)';
+            msg += ', ' + favorites.length + ' favorite' + (favorites.length === 1 ? '' : 's') + ', ' +
+                Object.keys(customNames).length + ' custom name' + (Object.keys(customNames).length === 1 ? '' : 's') + '.';
+            showImportError('Imported backup', msg, true);
+        });
+    }
+
+    function importAllDataFile(file) {
+        var reader = new FileReader();
+        reader.onload = function () {
+            var data;
+            try {
+                data = JSON.parse(reader.result);
+            } catch (e) {
+                showImportError('Could not import backup', 'Choose the JSON file created by Export all.');
+                return;
+            }
+            applyImportedData(data).catch(function () {
+                showImportError('Could not import backup', 'Choose the JSON file created by Export all.');
+            });
+        };
+        reader.onerror = function () {
+            showImportError('Could not import backup', 'The file could not be read.');
+        };
+        reader.readAsText(file);
+    }
+
     var SUPPORTED_EXTS = /\.(mp3|wav|ogg|flac|m4a|aac|opus|webm)$/i;
 
     var SUPPORTED_LABEL = 'MP3, WAV (PCM), OGG, FLAC, M4A/AAC, OPUS, WEBM';
@@ -327,15 +536,15 @@
         showImportError('Skipped ' + bad.length + ' file' + (bad.length > 1 ? 's' : ''), lines);
     }
 
-    function showImportError(title, msg) {
+    function showImportError(title, msg, success) {
         var el = document.getElementById('import-error');
         if (!el) return;
         el.textContent = '';
+        el.style.borderColor = success ? '#00ff00' : '#ff0000';
         var titleEl = document.createElement('div');
-        titleEl.style.cssText = 'color:#ff6666;font-size:0.95rem;margin-bottom:6px';
-        titleEl.textContent = '⚠ ' + title;
+        titleEl.style.cssText = 'color:' + (success ? '#00ff00' : '#ff6666') + ';font-size:0.95rem;margin-bottom:6px';        titleEl.textContent = (success ? '\u2713 ' : '\u2717 ') + title;
         var msgEl = document.createElement('div');
-        msgEl.style.cssText = 'color:#ffb3b3;font-weight:normal;text-transform:none;letter-spacing:0;font-size:0.8rem;white-space:pre-line';
+        msgEl.style.cssText = 'color:' + (success ? '#b3ffb3' : '#ffb3b3') + ';font-weight:normal;text-transform:none;letter-spacing:0;font-size:0.8rem;white-space:pre-line';
         msgEl.textContent = msg;
         el.appendChild(titleEl);
         el.appendChild(msgEl);
@@ -728,12 +937,22 @@
         input.autocomplete = 'off';
         input.spellcheck = false;
         input.setAttribute('aria-label', 'Rename "' + nameSpan.textContent + '"');
+        var resetBtn = document.createElement('button');
+        resetBtn.className = 'rename-reset';
+        resetBtn.type = 'button';
+        resetBtn.textContent = 'RESET';
+        resetBtn.title = 'Reset name to default';
+        resetBtn.setAttribute('aria-label', 'Reset name to default');
+        var wrap = document.createElement('div');
+        wrap.className = 'rename-box';
+        wrap.appendChild(input);
+        wrap.appendChild(resetBtn);
         var done = false;
         function finish(save) {
             if (done) return;
             done = true;
             var value = input.value.trim();
-            input.remove();
+            wrap.remove();
             btn.classList.remove('renaming');
             if (save && value) saveSoundName(btn, value);
         }
@@ -747,13 +966,26 @@
                 finish(false);
             }
         });
-        input.addEventListener('blur', function () { finish(true); });
+        input.addEventListener('blur', function (e) {
+            if (e.relatedTarget === resetBtn) return;
+            finish(true);
+        });
         input.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
         input.addEventListener('click', function (e) {
             e.stopPropagation();
             if (onEditClick) onEditClick();
         });
-        btn.appendChild(input);
+        resetBtn.addEventListener('pointerdown', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+        });
+        resetBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            input.value = btn.dataset.originalName || '';
+            finish(true);
+        });
+        resetBtn.addEventListener('keydown', function (e) { e.stopPropagation(); });
+        btn.appendChild(wrap);
         btn.classList.add('renaming');
         input.focus();
         input.select();
@@ -1465,6 +1697,24 @@
         document.getElementById('load-folder-opt').addEventListener('click', function () {
             loadPopup.style.display = 'none';
             createFileInput('folder');
+        });
+        document.getElementById('load-export-all-opt').addEventListener('click', function () {
+            loadPopup.style.display = 'none';
+            exportAllSoundData();
+        });
+        document.getElementById('load-import-all-opt').addEventListener('click', function () {
+            loadPopup.style.display = 'none';
+            var inp = document.createElement('input');
+            inp.type = 'file';
+            inp.accept = '.json,application/json';
+            inp.style.display = 'none';
+            inp.addEventListener('change', function () {
+                var file = this.files && this.files[0];
+                if (file) importAllDataFile(file);
+                inp.remove();
+            });
+            document.body.appendChild(inp);
+            inp.click();
         });
         document.getElementById('load-clear-opt').addEventListener('click', function () {
             loadPopup.style.display = 'none';

@@ -1226,7 +1226,7 @@
             text-shadow: none;
         }
 
-        .rename-input {
+        .rename-box {
             position: absolute;
             top: 50%;
             left: 6px;
@@ -1234,6 +1234,12 @@
             transform: translateY(-50%);
             width: calc(100% - 12px);
             z-index: 7;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .rename-input {
+            width: 100%;
             background: #000;
             color: #ffd700;
             border: 1px solid #ffd700;
@@ -1247,6 +1253,24 @@
             outline: none;
             user-select: text;
             -webkit-user-select: text;
+        }
+        .rename-reset {
+            background: #000;
+            color: #ffd700;
+            border: 1px solid #ffd700;
+            padding: 2px 4px;
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+            font-size: 0.5rem;
+            font-weight: bold;
+            line-height: 1.2;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            cursor: pointer;
+        }
+        .rename-reset:hover,
+        .rename-reset:focus-visible {
+            background: #ffd700;
+            color: #000;
         }
         .sound-btn.renaming .sound-name {
             visibility: hidden;
@@ -1944,6 +1968,8 @@
                 <div id="load-popup" class="load-popup" style="display:none">
                     <button id="load-files-opt" class="load-opt">📂 FILES</button>
                     <button id="load-folder-opt" class="load-opt">📁 FOLDER</button>
+                    <button id="load-export-all-opt" class="load-opt" title="Export custom songs, favorites and custom names" style="border-top:1px solid rgba(0,255,0,0.2)">EXPORT ALL</button>
+                    <button id="load-import-all-opt" class="load-opt" title="Import custom songs, favorites and custom names" style="border-top:1px solid rgba(0,255,0,0.2)">IMPORT ALL</button>
                     <button id="load-clear-opt" class="load-opt" style="border-top:1px solid rgba(255,0,0,0.3);color:#ff4444">🗑 CLEAR IMPORTS</button>
                 </div>
             </div>

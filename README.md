@@ -38,6 +38,7 @@ A zero-dependency, zero-server browser soundboard — 708 sounds across 14 categ
 - Per-category **enable/disable**, persisted to `localStorage`
 - **Favorites** — star any sound (online or imported), persisted to `localStorage`, with a star toggle next to search to show only favorites
 - **Local rename** — click and hold a sound to rename it for this browser; renamed labels show in yellow, persisted to `localStorage`
+- **Export/import all** — the IMPORT menu can export a single JSON backup and import it to merge custom songs, favorites and custom names
 - **Now Playing** tiles with one-click stop
 - "Paint" by dragging across buttons to toggle loops or fire a whole row at once
 - Lazy category rendering — only expanded categories build their buttons
